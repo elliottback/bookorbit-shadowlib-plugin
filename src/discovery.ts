@@ -5,11 +5,34 @@ import * as Schema from "effect/Schema";
 import { failure, httpsOrigin, MirrorSchema, type Mirror } from "./model.js";
 import { checkedText, Network, request } from "./network.js";
 
+const cardFamilies: Record<string, string> = {
+  annas: "annas",
+  "anna's archive": "annas",
+  "anna\u2019s archive": "annas",
+  libgen: "libgen",
+  "library genesis": "libgen",
+  zlibrary: "zlibrary",
+  "z-library": "zlibrary",
+  scihub: "scihub",
+  "sci-hub": "scihub",
+};
+
+function resolveCardGroup(title: string, href?: string): string {
+  const normalizedTitle = title.trim().toLowerCase();
+  const slug = (href ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/^.*\//, "")
+    .replace(/\.html$/i, "");
+  return cardFamilies[normalizedTitle] ?? cardFamilies[slug] ?? normalizedTitle;
+}
+
 export function parseDirectory(html: string): Mirror[] {
   const $ = load(html);
   const result: Mirror[] = [];
   $(".site-card").each((_, card) => {
-    const group = $(card).find(".site-card-title").text().trim().toLowerCase();
+    const title = $(card).find(".site-card-title");
+    const group = resolveCardGroup(title.text(), title.attr("href"));
     if (group === "scihub") return;
     $(card)
       .find(".domain-item-dense")

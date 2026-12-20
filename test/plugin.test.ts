@@ -114,6 +114,48 @@ test("Open Slum fixture discovers supported book libraries", () => {
     new Set(["annas", "libgen", "zlibrary", "memory", "liber3"]),
   );
 });
+test("Open Slum parser handles renamed display titles and ignores Sci-Hub and Randombook", () => {
+  const html = `
+    <div class="site-grid">
+      <div class="site-card">
+        <div class="site-card-header"><a href="annas.html" class="site-card-title">Anna&#39;s Archive</a></div>
+        <li class="domain-item-dense"><a href="https://annas-archive.gl" class="domain-link">annas-archive.gl</a><div class="status-col"><span class="status-badge">UP</span></div></li>
+      </div>
+      <div class="site-card">
+        <div class="site-card-header"><a href="libgen.html" class="site-card-title">Library Genesis</a></div>
+        <li class="domain-item-dense"><a href="https://libgen.bz" class="domain-link">libgen.bz</a><div class="status-col"><span class="status-badge">UP</span></div></li>
+      </div>
+      <div class="site-card">
+        <div class="site-card-header"><a href="zlibrary.html" class="site-card-title">Z-Library</a></div>
+        <li class="domain-item-dense"><a href="https://z-library.sk" class="domain-link">z-library.sk</a><div class="status-col"><span class="status-badge">UP</span></div></li>
+      </div>
+      <div class="site-card">
+        <div class="site-card-header"><a href="scihub.html" class="site-card-title">Sci-Hub</a></div>
+        <li class="domain-item-dense"><a href="https://sci-hub.ru" class="domain-link">sci-hub.ru</a><div class="status-col"><span class="status-badge">UP</span></div></li>
+      </div>
+      <div class="site-card">
+        <div class="site-card-header"><a href="Randombook.html" class="site-card-title">Randombook</a></div>
+        <li class="domain-item-dense"><a href="https://randombook.org" class="domain-link">randombook.org</a><div class="status-col"><span class="status-badge">UP</span></div></li>
+      </div>
+      <div class="site-card">
+        <div class="site-card-header"><a href="other.html" class="site-card-title">Other</a></div>
+        <li class="domain-item-dense"><a href="https://liber3.eth.limo" class="domain-link">liber3.eth.limo</a><div class="status-col"><span class="status-badge">UP</span></div></li>
+        <li class="domain-item-dense"><a href="https://library.memoryoftheworld.org" class="domain-link">library.memoryoftheworld.org</a><div class="status-col"><span class="status-badge">UP</span></div></li>
+      </div>
+    </div>
+  `;
+  const result = parseDirectory(html);
+  assert.deepEqual(
+    result.map((m) => [m.family, m.origin]),
+    [
+      ["annas", "https://annas-archive.gl"],
+      ["libgen", "https://libgen.bz"],
+      ["zlibrary", "https://z-library.sk"],
+      ["liber3", "https://liber3.eth.limo"],
+      ["memory", "https://library.memoryoftheworld.org"],
+    ],
+  );
+});
 test("credential JSON must bind secrets to an HTTPS origin and does not echo malformed secrets", () => {
   const secret = "private-test-secret";
   assert.throws(
