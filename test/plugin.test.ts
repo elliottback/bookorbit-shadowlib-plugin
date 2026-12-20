@@ -156,6 +156,143 @@ test("Open Slum parser handles renamed display titles and ignores Sci-Hub and Ra
     ],
   );
 });
+test("Open Slum parser extracts UptimeFlare monitors and status from open-slum.pages.dev", () => {
+  const nextData = {
+    props: {
+      pageProps: {
+        monitors: [
+          {
+            id: "annas_archive_1",
+            name: "Anna's Archive GL",
+            statusPageLink: "https://annas-archive.gl",
+          },
+          {
+            id: "software_annas_archive",
+            name: "Anna's Archive Gitlab",
+            statusPageLink: "https://software.annas-archive.gl",
+          },
+          {
+            id: "search_test_aali",
+            name: "Anna's Archive LI - Search Test",
+            statusPageLink: "",
+          },
+          {
+            id: "libgen_pw",
+            name: "Libgen PW",
+            statusPageLink: "https://libgen.pw",
+          },
+          {
+            id: "libgen_bz",
+            name: "Libgen BZ",
+            statusPageLink: "https://libgen.bz",
+          },
+          {
+            id: "z_lib_tw",
+            name: "Z-Lib TW",
+            statusPageLink: "https://zlib.tw",
+          },
+          {
+            id: "z_library_sk",
+            name: "Z-Library SK",
+            statusPageLink: "https://z-library.sk",
+          },
+          {
+            id: "scihub_ru",
+            name: "Sci-Hub RU",
+            statusPageLink: "https://sci-hub.ru",
+          },
+          {
+            id: "welib_org",
+            name: "WeLib ORG",
+            statusPageLink: "https://welib.org",
+          },
+          {
+            id: "libstc_cc",
+            name: "LibSTC.cc",
+            statusPageLink: "https://libstc.cc",
+          },
+          {
+            id: "liber3",
+            name: "Liber3",
+            statusPageLink: "https://liber3.eth.limo/",
+          },
+          {
+            id: "motw",
+            name: "MemoryOfTheWorld",
+            statusPageLink: "https://library.memoryoftheworld.org/",
+          },
+        ],
+        compactedStateStr: JSON.stringify({
+          incident: {
+            annas_archive_1: { start: [[100]], end: [200] },
+            libgen_bz: { start: [], end: [] },
+            z_lib_tw: { start: [[100]], end: [200] },
+            z_library_sk: { start: [[100]], end: [null] },
+            liber3: { start: [[100]], end: [] },
+            motw: { start: [[100]], end: [200] },
+          },
+        }),
+      },
+    },
+  };
+  const html = `<!DOCTYPE html><html><body><script id="__NEXT_DATA__" type="application/json">${JSON.stringify(nextData)}</script></body></html>`;
+  const result = parseDirectory(html);
+  assert.deepEqual(
+    result.map((m) => [m.family, m.origin, m.status]),
+    [
+      ["annas", "https://annas-archive.gl", "up"],
+      ["libgen", "https://libgen.bz", "up"],
+      ["zlibrary", "https://zlib.tw", "up"],
+      ["zlibrary", "https://z-library.sk", "down"],
+      ["liber3", "https://liber3.eth.limo", "down"],
+      ["memory", "https://library.memoryoftheworld.org", "up"],
+    ],
+  );
+});
+test("Open Slum discovery merges open-slum.org and open-slum.pages.dev and tolerates a single directory failure", async () => {
+  const pagesHtml = `<!DOCTYPE html><html><body><script id="__NEXT_DATA__" type="application/json">${JSON.stringify(
+    {
+      props: {
+        pageProps: {
+          monitors: [
+            {
+              id: "libgen_pages_only",
+              name: "Libgen Pages",
+              statusPageLink: "https://libgen-pages-only.example",
+            },
+          ],
+          compactedStateStr: JSON.stringify({
+            incident: { libgen_pages_only: { start: [], end: [] } },
+          }),
+        },
+      },
+    },
+  )}</script></body></html>`;
+
+  // Both open-slum.org and open-slum.pages.dev are fetched; fallback works if primary fails.
+  const config: PluginIndexerConfig = {
+    ...cfg("libgen"),
+    baseUrl: "https://open-slum.org",
+  };
+  const h = host((url) => {
+    if (url.origin === "https://open-slum.org")
+      return new Response("Unavailable", { status: 503 });
+    if (url.origin === "https://open-slum.pages.dev")
+      return new Response(pagesHtml, {
+        headers: { "Content-Type": "text/html" },
+      });
+    if (url.origin === "https://libgen-pages-only.example")
+      return new Response(libgenHtml());
+    return new Response("Not found", { status: 404 });
+  });
+  const result = await plugin.test(config, h.value);
+  assert.equal(result.success, true);
+  assert(h.calls.some((c) => c.url.startsWith("https://open-slum.org")));
+  assert(h.calls.some((c) => c.url.startsWith("https://open-slum.pages.dev")));
+  assert(
+    h.calls.some((c) => c.url.startsWith("https://libgen-pages-only.example")),
+  );
+});
 test("credential JSON must bind secrets to an HTTPS origin and does not echo malformed secrets", () => {
   const secret = "private-test-secret";
   assert.throws(
