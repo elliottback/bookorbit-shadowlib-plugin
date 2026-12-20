@@ -29,7 +29,7 @@ function challenged(headers: Headers, body = ""): boolean {
 }
 const retrySchedule = Schedule.max([
   Schedule.exponential("250 millis"),
-  Schedule.recurs(2),
+  Schedule.recurs(3),
 ]).pipe(
   Schedule.setInputType<SourceError>(),
   Schedule.while(({ input }) => input.retryable),
@@ -193,7 +193,7 @@ export const request = Effect.fnUntraced(function* (
         failure(
           `${origin}: HTTP ${response.status}.`,
           response.status === 429 ? "throttled" : "error",
-          delay <= 2000,
+          delay <= 5000,
           delay,
         ),
       );
@@ -203,7 +203,7 @@ export const request = Effect.fnUntraced(function* (
   return yield* attempt.pipe(Effect.retry(retrySchedule));
 });
 export const page = Effect.fnUntraced(function* (url: string) {
-  const { browser, browserTimeoutMs = 4500 } = yield* Network;
+  const { browser, browserTimeoutMs = 10500 } = yield* Network;
   if (!browser) return yield* request(url);
   const destination = yield* Effect.try({
     try: () => httpsUrl(url),
@@ -220,7 +220,8 @@ export const page = Effect.fnUntraced(function* (url: string) {
 export const text = Effect.fnUntraced(function* (response: Response) {
   return yield* Effect.tryPromise({
     try: () => response.text(),
-    catch: () => failure("Could not read source response.", "unreachable"),
+    catch: () =>
+      failure("Could not read source response.", "unreachable", true),
   });
 });
 export const json = Effect.fnUntraced(function* (response: Response) {

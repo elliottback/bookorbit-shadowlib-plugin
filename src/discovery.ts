@@ -233,6 +233,7 @@ const cache = new Map<string, { at: number; mirrors: Mirror[] }>();
 export const discover = Effect.fnUntraced(function* (
   directoryOrigin: string,
   refresh = false,
+  timeoutMs = 7000,
 ) {
   const origin = httpsOrigin(directoryOrigin);
   const now = yield* Clock.currentTimeMillis;
@@ -242,6 +243,8 @@ export const discover = Effect.fnUntraced(function* (
   if (!refresh && cached && now - cached.at < 60 * 60 * 1000)
     return cached.mirrors;
   const origins = directoryOrigins(origin);
+  const perOriginTimeoutMs =
+    origins.length > 1 ? Math.max(1000, timeoutMs - 1000) : timeoutMs;
   const fetchOne = (target: string) =>
     Effect.gen(function* () {
       const html = yield* checkedText(yield* request(target));
@@ -252,7 +255,7 @@ export const discover = Effect.fnUntraced(function* (
       });
     }).pipe(
       Effect.timeoutOrElse({
-        duration: origins.length > 1 ? "2500 millis" : "3 seconds",
+        duration: perOriginTimeoutMs,
         orElse: () =>
           Effect.fail(failure("Open Slum refresh timed out.", "timeout")),
       }),
@@ -295,7 +298,7 @@ export const discover = Effect.fnUntraced(function* (
   });
   return yield* fresh.pipe(
     Effect.timeoutOrElse({
-      duration: "3 seconds",
+      duration: timeoutMs,
       orElse: () =>
         Effect.fail(failure("Open Slum refresh timed out.", "timeout")),
     }),

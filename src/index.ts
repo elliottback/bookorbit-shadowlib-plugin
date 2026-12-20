@@ -75,6 +75,20 @@ export default {
       default: "https://dweb.link",
       hint: "Used for Liber3 downloads. Usually leave unchanged.",
     },
+    {
+      key: "searchTimeoutSeconds",
+      type: "number",
+      label: "Search timeout (seconds)",
+      default: 18,
+      hint: "Total search budget across mirrors (5–60s). If raising above 20s, also increase BookOrbit’s per-indexer timeout to match.",
+    },
+    {
+      key: "mirrorTimeoutSeconds",
+      type: "number",
+      label: "Per-mirror timeout (seconds)",
+      default: 8,
+      hint: "Maximum time to wait for a single mirror before failing over or retrying (2–30s).",
+    },
   ],
   search(q, cfg, host, signal) {
     return run(Library.search(q, cfg), host, signal);

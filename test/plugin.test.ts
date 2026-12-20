@@ -416,12 +416,12 @@ test("502 login failure is retried and falls back without leaking a key to anoth
     q,
     config,
     h.value,
-    AbortSignal.timeout(5000),
+    AbortSignal.timeout(8000),
   );
   assert.equal(result.length, 1);
   assert.equal(
     h.calls.filter((c) => new URL(c.url).pathname === "/account/").length,
-    3,
+    4,
   );
   assert(
     h.calls
@@ -1119,6 +1119,7 @@ test("public cookie redirects work without forwarding account credentials", asyn
 
 test("a stalled file resolver falls back before BookOrbit cancels the operation", async () => {
   const config = cfg("libgen");
+  config.settings = { ...config.settings, mirrorTimeoutSeconds: 2 };
   const h = host((url) => {
     if (url.origin === config.baseUrl)
       return new Response(
@@ -1459,9 +1460,9 @@ test("browser helper clears public challenges and reuses a host-scoped session",
   const gets = commands.filter((c) => c.cmd === "request.get");
   assert.equal(gets.length, 2);
   assert.equal(gets[0].session, gets[1].session);
-  assert.equal(gets[0].maxTimeout, 4500);
+  assert.equal(gets[0].maxTimeout, 10500);
   assert.equal((await plugin.test(config, h.value)).success, true);
-  assert.equal(commands.at(-1)?.maxTimeout, 12000);
+  assert.equal(commands.at(-1)?.maxTimeout, 18000);
   const { browserHelper } = await import("../src/browser.js");
   const helper = await Effect.runPromise(browserHelper(config, h.value));
   await Effect.runPromise(
@@ -1968,6 +1969,11 @@ test("missing accounts return a typed configuration failure", async () => {
 
 test("stalled catalogue mirrors yield to healthy alternatives within the search budget", async () => {
   const config = cfg("libgen");
+  config.settings = {
+    ...config.settings,
+    searchTimeoutSeconds: 6,
+    mirrorTimeoutSeconds: 2,
+  };
   const h = host((url) => {
     if (url.origin === config.baseUrl)
       return new Response(
@@ -2007,7 +2013,7 @@ test("stalled directory refresh uses a recent cache before caller cancellation",
   );
   const lookup = (refresh: boolean) =>
     Effect.runPromise(
-      discover(config.baseUrl, refresh).pipe(
+      discover(config.baseUrl, refresh, 3000).pipe(
         Effect.provideService(Network, { host: h.value }),
       ),
       { signal: AbortSignal.timeout(4500) },
@@ -2020,7 +2026,7 @@ test("stalled directory refresh uses a recent cache before caller cancellation",
   );
 });
 
-test("retry schedules stop after two retries even without caller cancellation", async () => {
+test("retry schedules stop after three retries even without caller cancellation", async () => {
   const h = host(
     () =>
       new Response("Unavailable", {
@@ -2033,11 +2039,11 @@ test("retry schedules stop after two retries even without caller cancellation", 
       request("https://attempt-cap.example/search").pipe(
         Effect.provideService(Network, { host: h.value }),
       ),
-      { signal: AbortSignal.timeout(2500) },
+      { signal: AbortSignal.timeout(3500) },
     ),
     /HTTP 503/,
   );
-  assert.equal(h.calls.length, 3);
+  assert.equal(h.calls.length, 4);
 });
 
 test("cancelled helper requests discard sessions without waiting for stuck cleanup", async () => {
@@ -2326,6 +2332,11 @@ test("API quota exhaustion does not retry other mirrors of the same library", as
 
 test("an empty answer does not hide unfinished mirror searches", async () => {
   const config = cfg("libgen");
+  config.settings = {
+    ...config.settings,
+    searchTimeoutSeconds: 8,
+    mirrorTimeoutSeconds: 3,
+  };
   const h = host((url) => {
     if (url.origin === config.baseUrl)
       return new Response(
@@ -2595,6 +2606,11 @@ test("narrator metadata identifies audio archives without classifying ebook file
 
 test("search keeps completed libraries within a budget that includes discovery", async () => {
   const config = cfg("libgen,memory");
+  config.settings = {
+    ...config.settings,
+    searchTimeoutSeconds: 8,
+    mirrorTimeoutSeconds: 3,
+  };
   const h = host(async (url) => {
     if (url.origin === config.baseUrl) {
       await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -2630,6 +2646,11 @@ test("search keeps completed libraries within a budget that includes discovery",
 
 test("an empty completed library cannot turn a timed-out search into no matches", async () => {
   const config = cfg("libgen,memory");
+  config.settings = {
+    ...config.settings,
+    searchTimeoutSeconds: 8,
+    mirrorTimeoutSeconds: 3,
+  };
   const h = host((url) => {
     if (url.origin === config.baseUrl)
       return new Response(
@@ -2732,4 +2753,116 @@ test("catalogues preserve declared languages for BookOrbit to normalize and filt
     releases.map((release) => release.language),
     ["eng", "fr"],
   );
+});
+
+test("single-mirror transient timeouts retry once in search and file resolution", async () => {
+  const config = cfg("libgen");
+  config.settings = {
+    ...config.settings,
+    searchTimeoutSeconds: 10,
+    mirrorTimeoutSeconds: 2,
+  };
+  let searchAttempts = 0;
+  let resolveAttempts = 0;
+  const h = host((url) => {
+    if (url.origin === config.baseUrl)
+      return new Response(
+        directory({ libgen: ["https://retry-single.example"] }),
+      );
+    if (url.pathname === "/index.php") {
+      searchAttempts++;
+      if (searchAttempts === 1) return new Promise<Response>(() => {});
+      return new Response(libgenHtml());
+    }
+    resolveAttempts++;
+    if (resolveAttempts === 1) return new Promise<Response>(() => {});
+    return new Response(
+      '<a href="https://files.example/retried-book.epub">Download</a>',
+    );
+  });
+  const releases = await plugin.search(
+    q,
+    config,
+    h.value,
+    AbortSignal.timeout(8000),
+  );
+  assert.equal(searchAttempts, 2);
+  assert.equal(releases.length, 1);
+
+  const file = await plugin.resolveFile!(
+    releases[0],
+    config,
+    h.value,
+    AbortSignal.timeout(8000),
+  );
+  assert.equal(resolveAttempts, 2);
+  assert.equal(file.url, "https://files.example/retried-book.epub");
+});
+
+test("browser helper retries transient 502 failures before giving up", async () => {
+  const config = cfg("libgen");
+  config.settings = {
+    ...config.settings,
+    browserHelperUrl: "https://retry-helper.example",
+    searchTimeoutSeconds: 10,
+    mirrorTimeoutSeconds: 3,
+  };
+  let helperCalls = 0;
+  const h = host((url, init) => {
+    if (url.origin === config.baseUrl)
+      return new Response(
+        directory({ libgen: ["https://challenged-retry.example"] }),
+      );
+    if (url.origin === "https://retry-helper.example") {
+      const body = JSON.parse(init?.body ?? "{}") as { cmd?: string };
+      if (body.cmd === "sessions.create")
+        return Response.json({ status: "ok", session: "s-retry" });
+      if (body.cmd === "request.get") {
+        helperCalls++;
+        if (helperCalls === 1)
+          return new Response("Bad Gateway", { status: 502 });
+        return Response.json({
+          status: "ok",
+          solution: {
+            url: "https://challenged-retry.example/index.php",
+            status: 200,
+            response: libgenHtml(),
+          },
+        });
+      }
+      return Response.json({ status: "ok" });
+    }
+    return new Response("<title>Just a moment...</title>", {
+      status: 403,
+      headers: { "cf-mitigated": "challenge" },
+    });
+  });
+  const releases = await plugin.search(
+    q,
+    config,
+    h.value,
+    AbortSignal.timeout(8000),
+  );
+  assert.equal(helperCalls, 2);
+  assert.equal(releases.length, 1);
+});
+
+test("out-of-range timeout settings fail before network access", async () => {
+  const h = host(() => {
+    throw new Error("should not reach network");
+  });
+  for (const bad of [
+    { searchTimeoutSeconds: 2 },
+    { searchTimeoutSeconds: 99 },
+    { mirrorTimeoutSeconds: 0 },
+    { mirrorTimeoutSeconds: 60 },
+  ]) {
+    const config = cfg("libgen");
+    config.settings = { ...config.settings, ...bad };
+    await assert.rejects(
+      plugin.search(q, config, h.value, AbortSignal.timeout(1000)),
+      /TimeoutSeconds must be a number between/,
+    );
+  }
+  assert.equal(h.calls.length, 0);
 });

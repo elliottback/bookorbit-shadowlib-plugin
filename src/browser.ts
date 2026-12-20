@@ -1,5 +1,6 @@
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Exit from "effect/Exit";
 import { withLock } from "./locks.js";
@@ -69,7 +70,14 @@ export const browserHelper = Effect.fnUntraced(function* (
             "unauthorized",
           ),
   });
-  const call = Effect.fnUntraced(function* (body: Record<string, unknown>) {
+  const helperRetrySchedule = Schedule.max([
+    Schedule.spaced("300 millis"),
+    Schedule.recurs(1),
+  ]).pipe(
+    Schedule.setInputType<SourceError>(),
+    Schedule.while(({ input }) => input.retryable),
+  );
+  const callOnce = Effect.fnUntraced(function* (body: Record<string, unknown>) {
     const response = yield* Effect.tryPromise({
       try: () =>
         host.fetch(endpoint, {
@@ -85,12 +93,15 @@ export const browserHelper = Effect.fnUntraced(function* (
         failure(
           "Cannot reach the browser helper. Check its URL and enable Allow private IP addresses for a LAN helper.",
           "unreachable",
+          true,
         ),
     });
     if (!response.ok)
       return yield* Effect.fail(
         failure(
           `Browser helper returned HTTP ${response.status}. ${response.status === 401 || response.status === 403 ? "Check helper authentication." : "Check that the helper is healthy; the site may be blocked or unavailable."}`,
+          "error",
+          response.status === 408 || response.status >= 500,
         ),
       );
     const envelope = yield* Effect.tryPromise({
@@ -107,6 +118,10 @@ export const browserHelper = Effect.fnUntraced(function* (
       );
     return envelope;
   });
+  const call = (body: Record<string, unknown>) =>
+    body.cmd === "sessions.destroy"
+      ? callOnce(body)
+      : callOnce(body).pipe(Effect.retry(helperRetrySchedule));
   const discard = Effect.fnUntraced(function* (key: string) {
     const session = sessions.get(key);
     sessions.delete(key);

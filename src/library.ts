@@ -20,6 +20,7 @@ import {
   httpsOrigin,
   httpsUrl,
   downloadUrl,
+  numberSetting,
   SourceError,
   stringSetting,
   type Credentials,
@@ -49,6 +50,10 @@ const settings = (cfg: PluginIndexerConfig) =>
         ipfsOrigin: httpsOrigin(
           stringSetting(cfg.settings, "ipfsOrigin", "https://dweb.link"),
         ),
+        searchTimeoutMs:
+          numberSetting(cfg.settings, "searchTimeoutSeconds", 18, 5, 60) * 1000,
+        mirrorTimeoutMs:
+          numberSetting(cfg.settings, "mirrorTimeoutSeconds", 8, 2, 30) * 1000,
       };
     },
     catch: (error) =>
@@ -85,10 +90,17 @@ const searchAll = Effect.fnUntraced(function* (
   cfg: PluginIndexerConfig,
   prepared: Prepared,
   warming = false,
-  budgetMs = warming ? 14000 : 8000,
+  budgetMs = warming
+    ? Math.max(24000, prepared.searchTimeoutMs + 6000)
+    : prepared.searchTimeoutMs,
 ) {
   const { host, browser } = yield* Network;
-  const { accounts, mirrors, enabled } = prepared;
+  const { accounts, mirrors, enabled, mirrorTimeoutMs } = prepared;
+  const perMirrorMs = warming
+    ? Math.max(20000, mirrorTimeoutMs + 10000)
+    : browser
+      ? Math.max(12000, mirrorTimeoutMs + 4000)
+      : mirrorTimeoutMs;
   const outcomes: {
     family: Family;
     outcome: Result.Result<Hit[], SourceError>;
@@ -107,35 +119,39 @@ const searchAll = Effect.fnUntraced(function* (
             failure(`${family}: not present in the directory.`),
           );
         let last: SourceError = failure(`${family}: no working catalogue.`);
+        const maxAttemptsPerMirror = candidates.length === 1 ? 2 : 1;
         for (const mirror of candidates) {
-          const result = yield* searchMirror(mirror, q, cfg, accounts).pipe(
-            Effect.timeoutOrElse({
-              duration: warming
-                ? "12 seconds"
-                : browser
-                  ? "6 seconds"
-                  : "3 seconds",
-              orElse: () =>
-                Effect.fail(
-                  failure(
-                    `${mirror.origin}: catalogue lookup timed out; trying another mirror.`,
-                    "timeout",
+          for (let attempt = 1; attempt <= maxAttemptsPerMirror; attempt++) {
+            const result = yield* searchMirror(mirror, q, cfg, accounts).pipe(
+              Effect.timeoutOrElse({
+                duration: perMirrorMs,
+                orElse: () =>
+                  Effect.fail(
+                    failure(
+                      `${mirror.origin}: catalogue lookup timed out; ${attempt < maxAttemptsPerMirror ? "retrying." : "trying another mirror."}`,
+                      "timeout",
+                    ),
                   ),
-                ),
-            }),
-            Effect.result,
-          );
-          if (Result.isSuccess(result)) {
-            answered = true;
-            if (result.success.length) {
-              host.logger.log(
-                `${family}: ${result.success.length} releases from ${mirror.origin}.`,
-              );
-              return result.success;
+              }),
+              Effect.result,
+            );
+            if (Result.isSuccess(result)) {
+              answered = true;
+              if (result.success.length) {
+                host.logger.log(
+                  `${family}: ${result.success.length} releases from ${mirror.origin}.`,
+                );
+                return result.success;
+              }
+              break;
             }
-          } else {
             last = result.failure;
             host.logger.warn(`${family}: ${last.message}`);
+            const canRetrySingleMirror =
+              attempt < maxAttemptsPerMirror &&
+              (last.kind === "timeout" || last.kind === "unreachable");
+            if (!canRetrySingleMirror) break;
+            yield* Effect.sleep("300 millis");
           }
         }
         if (answered) {
@@ -226,7 +242,11 @@ const prepare = Effect.fnUntraced(function* (
         "unauthorized",
       ),
     );
-  const discovered = yield* discover(cfg.baseUrl, refresh);
+  const discoveryTimeoutMs = Math.min(
+    7000,
+    Math.max(3000, Math.floor(configuration.searchTimeoutMs * 0.4)),
+  );
+  const discovered = yield* discover(cfg.baseUrl, refresh, discoveryTimeoutMs);
   for (const family of ["annas", "zlibrary"] as const) {
     const account = accounts[family];
     if (account)
@@ -253,20 +273,39 @@ export const search = Effect.fnUntraced(function* (
   const started = yield* Clock.currentTimeMillis;
   const prepared = yield* prepare(cfg);
   const elapsed = (yield* Clock.currentTimeMillis) - started;
+  const browserTimeoutMs = Math.max(
+    4500,
+    Math.max(12000, prepared.mirrorTimeoutMs + 4000) - 1500,
+  );
   // Include discovery in the query budget so BookOrbit can try another search.
-  return yield* searchAll(q, cfg, prepared, false, 8000 - elapsed).pipe(
-    Effect.provideService(Network, { host, browser: prepared.browser }),
+  return yield* searchAll(
+    q,
+    cfg,
+    prepared,
+    false,
+    prepared.searchTimeoutMs - elapsed,
+  ).pipe(
+    Effect.provideService(Network, {
+      host,
+      browser: prepared.browser,
+      browserTimeoutMs,
+    }),
   );
 });
-export const test = Effect.fnUntraced(
-  function* (cfg: PluginIndexerConfig) {
-    const { host } = yield* Network;
+export const test = Effect.fnUntraced(function* (cfg: PluginIndexerConfig) {
+  const { host } = yield* Network;
+  const configuration = yield* settings(cfg);
+  const totalTestTimeoutMs = Math.max(
+    30000,
+    configuration.searchTimeoutMs + 12000,
+  );
+  return yield* Effect.gen(function* () {
     const prepared = yield* prepare(cfg, true);
-    const { browser, enabled } = prepared;
+    const { browser, enabled, mirrorTimeoutMs } = prepared;
     if (browser)
       yield* browser.check.pipe(
         Effect.timeoutOrElse({
-          duration: "3 seconds",
+          duration: "8 seconds",
           orElse: () =>
             Effect.fail(
               failure(
@@ -307,35 +346,45 @@ export const test = Effect.fnUntraced(
       Effect.provideService(Network, {
         host,
         browser,
-        browserTimeoutMs: 12000,
+        browserTimeoutMs: Math.max(18000, mirrorTimeoutMs + 8000),
       }),
     );
     return {
       success: true,
       indexerName: `BookOrbit ShadowLib: ${releases.length} test releases from a readable catalogue${browser ? "; browser helper connected" : ""}`,
     };
-  },
-  Effect.timeoutOrElse({
-    duration: "18 seconds",
-    orElse: () =>
-      Effect.fail(
-        failure(
-          "Connection test timed out. Check source diagnostics and retry to allow browser sessions to warm up.",
-          "timeout",
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: totalTestTimeoutMs,
+      orElse: () =>
+        Effect.fail(
+          failure(
+            "Connection test timed out. Check source diagnostics and retry to allow browser sessions to warm up.",
+            "timeout",
+          ),
         ),
+    }),
+  );
+});
+export const resolveFile = Effect.fnUntraced(function* (
+  release: PluginReleaseCandidate,
+  cfg: PluginIndexerConfig,
+) {
+  if (!isSupportedFormat(release.format))
+    return yield* Effect.fail(
+      failure(
+        "This release has no supported book or audiobook format. Search again.",
       ),
-  }),
-);
-export const resolveFile = Effect.fnUntraced(
-  function* (release: PluginReleaseCandidate, cfg: PluginIndexerConfig) {
-    if (!isSupportedFormat(release.format))
-      return yield* Effect.fail(
-        failure(
-          "This release has no supported book or audiobook format. Search again.",
-        ),
-      );
-    const { host } = yield* Network;
-    const { accounts, mirrors, browser, enabled, ipfsOrigin } =
+    );
+  const format = release.format.toLowerCase();
+  const { host } = yield* Network;
+  const configuration = yield* settings(cfg);
+  const totalResolveTimeoutMs = Math.max(
+    26000,
+    configuration.searchTimeoutMs + 8000,
+  );
+  return yield* Effect.gen(function* () {
+    const { accounts, mirrors, browser, enabled, ipfsOrigin, mirrorTimeoutMs } =
       yield* prepare(cfg);
     const value = yield* Effect.try({
       try: () => Schema.decodeUnknownSync(GuidSchema)(JSON.parse(release.guid)),
@@ -364,36 +413,51 @@ export const resolveFile = Effect.fnUntraced(
     }
     let last = failure("No authorized source remains for this release.");
     const throttled = new Set<string>();
+    const perLocationMs = browser
+      ? Math.max(14000, mirrorTimeoutMs + 6000)
+      : mirrorTimeoutMs;
+    const browserTimeoutMs = Math.max(4500, perLocationMs - 1500);
+    const maxAttemptsPerLocation = locations.length === 1 ? 2 : 1;
     for (const location of locations) {
       if (throttled.has(location.family)) continue;
-      const result = yield* resolveLocation(
-        location,
-        cfg,
-        accounts,
-        ipfsOrigin,
-      ).pipe(
-        Effect.provideService(Network, { host, browser }),
-        Effect.timeoutOrElse({
-          duration: browser ? "7 seconds" : "3 seconds",
-          orElse: () =>
-            Effect.fail(
-              failure(
-                `${location.origin}: file lookup timed out; trying another mirror.`,
-                "timeout",
+      let resolvedUrl: string | undefined;
+      for (let attempt = 1; attempt <= maxAttemptsPerLocation; attempt++) {
+        const result = yield* resolveLocation(
+          location,
+          cfg,
+          accounts,
+          ipfsOrigin,
+        ).pipe(
+          Effect.provideService(Network, { host, browser, browserTimeoutMs }),
+          Effect.timeoutOrElse({
+            duration: perLocationMs,
+            orElse: () =>
+              Effect.fail(
+                failure(
+                  `${location.origin}: file lookup timed out; ${attempt < maxAttemptsPerLocation ? "retrying." : "trying another mirror."}`,
+                  "timeout",
+                ),
               ),
-            ),
-        }),
-        Effect.result,
-      );
-      if (Result.isFailure(result)) {
+          }),
+          Effect.result,
+        );
+        if (Result.isSuccess(result)) {
+          resolvedUrl = result.success;
+          break;
+        }
         last = result.failure;
         if (last.kind === "throttled") throttled.add(location.family);
         host.logger.warn(`${location.family}: ${last.message}`);
-        continue;
+        const canRetrySingleLocation =
+          attempt < maxAttemptsPerLocation &&
+          (last.kind === "timeout" || last.kind === "unreachable");
+        if (!canRetrySingleLocation) break;
+        yield* Effect.sleep("300 millis");
       }
+      if (!resolvedUrl) continue;
       const destination = yield* Effect.try({
         try: () => {
-          return downloadUrl(result.success);
+          return downloadUrl(resolvedUrl);
         },
         catch: () =>
           failure("Source returned an invalid or unsafe download URL."),
@@ -402,7 +466,6 @@ export const resolveFile = Effect.fnUntraced(
         last = destination.failure;
         continue;
       }
-      const format = release.format.toLowerCase();
       const title =
         (release.bookTitle ?? release.title)
           .replace(/[\x00-\x1f\x7f/\\:*?"<>|]/g, "_")
@@ -416,15 +479,16 @@ export const resolveFile = Effect.fnUntraced(
       };
     }
     return yield* Effect.fail(last);
-  },
-  Effect.timeoutOrElse({
-    duration: "16 seconds",
-    orElse: () =>
-      Effect.fail(
-        failure(
-          "File lookup budget expired; none of the available mirrors resolved this release.",
-          "timeout",
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: totalResolveTimeoutMs,
+      orElse: () =>
+        Effect.fail(
+          failure(
+            "File lookup budget expired; none of the available mirrors resolved this release.",
+            "timeout",
+          ),
         ),
-      ),
-  }),
-);
+    }),
+  );
+});

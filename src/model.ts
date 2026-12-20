@@ -162,6 +162,21 @@ export const stringSetting = (
 ) =>
   typeof settings?.[key] === "string" ? (settings[key] as string) : fallback;
 
+export const numberSetting = (
+  settings: Record<string, unknown> | null,
+  key: string,
+  fallback: number,
+  min: number,
+  max: number,
+): number => {
+  const raw = settings?.[key];
+  if (raw === undefined || raw === null || raw === "") return fallback;
+  const value = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(value) || value < min || value > max)
+    throw failure(`${key} must be a number between ${min} and ${max}.`);
+  return value;
+};
+
 // prepare resolves directory defaults once; every credential use checks the resulting list.
 export function accountForMirror(accounts: Credentials, mirror: Mirror) {
   const account =
